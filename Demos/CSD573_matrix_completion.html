@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Matrix completion</title>
+<style>
+  :root{--bg:#fbfbf9;--ink:#1d1f24;--muted:#6b6f78;--line:#dcdcd6;--blue:#3b7dd8;--orange:#e8801a}
+  *{box-sizing:border-box}
+  html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 "Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+  header{padding:10px 22px 2px}
+  h1{margin:0;font-size:22px;font-weight:600}
+  main{display:grid;grid-template-columns:minmax(0,1fr) 440px;gap:14px;padding:6px 22px 12px;align-items:start}
+  @media (max-width:1040px){main{grid-template-columns:1fr}}
+  .card{background:#fff;border:1px solid var(--line);border-radius:6px;padding:7px 14px}
+  .card h2{margin:0 0 4px;font-size:14px;font-weight:600;color:var(--muted)}
+  #stageWrap{position:relative;height:calc(100vh - 142px);min-height:500px;max-height:640px}
+  #cv{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:pointer}
+  .modes{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px}
+  button{font:inherit;font-size:15px;padding:6px 12px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--ink);cursor:pointer}
+  .modes button.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+  button:disabled{color:#b4b6bb;cursor:default;background:#f6f6f3}
+  .steps{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+  .steps button{flex:1 1 auto}
+  aside{display:flex;flex-direction:column;gap:8px}
+  select{font:inherit;width:100%;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--ink);margin-bottom:6px}
+  .row{display:grid;grid-template-columns:1fr 64px;align-items:center;column-gap:8px;margin:0}
+  .row label{grid-column:1/3;font-size:15px}
+  .row input[type=range]{width:100%;margin:0}
+  .row output{font-variant-numeric:tabular-nums;text-align:right;font-size:15px}
+  #plot{display:block;width:100%;height:158px}
+  table.ro{width:100%;border-collapse:collapse;font-size:15px}
+  table.ro td{padding:1px 0;vertical-align:top}
+  table.ro td:last-child{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;padding-left:10px}
+</style>
+</head>
+<body>
+<header><h1>Matrix completion</h1></header>
+<main>
+  <section class="card" id="stage">
+    <div class="modes" id="viewModes">
+      <button data-v="cur" class="on">Current X</button>
+      <button data-v="truth">Truth M</button>
+      <button data-v="err">Error |M − X|</button>
+    </div>
+    <div id="stageWrap"><canvas id="cv"></canvas></div>
+  </section>
+  <aside>
+    <div class="card">
+      <div class="modes" id="plotModes">
+        <button data-p="sv" class="on">Normalized singular values</button>
+        <button data-p="loss">Loss</button>
+      </div>
+      <canvas id="plot"></canvas>
+    </div>
+    <div class="card">
+      <h2>Proximal gradient</h2>
+      <div class="steps">
+        <button id="bGrad">Gradient step</button>
+        <button id="bProx">Prox step</button>
+        <button id="bRun">Run 20 iterations</button>
+        <button id="bConv">Run to convergence</button>
+        <button id="bReset">Reset</button>
+      </div>
+      <div class="row"><label for="lam">λ</label><input id="lam" type="range" min="0.05" max="10" step="0.05" value="1"><output id="lamO"></output></div>
+    </div>
+    <div class="card">
+      <h2>Ratings matrix M</h2>
+      <select id="preset">
+        <optgroup label="Rank 1"><option value="r1">One taste</option></optgroup>
+        <optgroup label="Rank 2"><option value="r2" selected>Action vs drama</option></optgroup>
+        <optgroup label="Rank 3"><option value="r3">Three tastes</option></optgroup>
+        <optgroup label="Rank 4"><option value="r4">Four tastes</option></optgroup>
+      </select>
+      <div class="row"><label for="frac">Observed fraction</label><input id="frac" type="range" min="0.2" max="1" step="0.05" value="0.8"><output id="fracO"></output></div>
+      <div class="row"><label for="noise">Noise level</label><input id="noise" type="range" min="0" max="1" step="0.05" value="0"><output id="noiseO"></output></div>
+    </div>
+    <div class="card">
+      <h2>Readout</h2>
+      <table class="ro">
+        <tr><td>iteration k</td><td id="roK"></td></tr>
+        <tr><td>rank of the current matrix</td><td id="roRank"></td></tr>
+        <tr><td>relative error, missing entries</td><td id="roMiss"></td></tr>
+        <tr><td>relative error, observed entries</td><td id="roObs"></td></tr>
+      </table>
+    </div>
+  </aside>
+</main>
+<script>
+"use strict";
+// ---------- math ----------
+function mulberry(seed){let a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+// one-sided Jacobi SVD of an m x n matrix (m >= n); singular values sorted descending
+function svd(A){
+  const m=A.length,n=A[0].length;
+  const U=A.map(r=>r.slice());
+  const V=[];for(let i=0;i<n;i++){V.push(new Array(n).fill(0));V[i][i]=1;}
+  for(let sweep=0;sweep<60;sweep++){
+    let off=0;
+    for(let p=0;p<n-1;p++)for(let q=p+1;q<n;q++){
+      let a=0,b=0,c=0;
+      for(let i=0;i<m;i++){a+=U[i][p]*U[i][p];b+=U[i][q]*U[i][q];c+=U[i][p]*U[i][q];}
+      if(c===0||Math.abs(c)<=1e-15*Math.sqrt(a*b))continue;
+      off=Math.max(off,Math.abs(c)/Math.sqrt(a*b));
+      const z=(b-a)/(2*c);
+      const t=Math.sign(z||1)/(Math.abs(z)+Math.sqrt(1+z*z));
+      const cs=1/Math.sqrt(1+t*t),sn=cs*t;
+      for(let i=0;i<m;i++){const up=U[i][p],uq=U[i][q];U[i][p]=cs*up-sn*uq;U[i][q]=sn*up+cs*uq;}
+      for(let i=0;i<n;i++){const vp=V[i][p],vq=V[i][q];V[i][p]=cs*vp-sn*vq;V[i][q]=sn*vp+cs*vq;}
+    }
+    if(off<1e-13)break;
+  }
+  const s=[];
+  for(let j=0;j<n;j++){let a=0;for(let i=0;i<m;i++)a+=U[i][j]*U[i][j];s.push(Math.sqrt(a));}
+  const idx=s.map((_,j)=>j).sort((a,b)=>s[b]-s[a]);
+  return {U:U.map(r=>idx.map(j=>s[j]>1e-300?r[j]/s[j]:0)),s:idx.map(j=>s[j]),V:V.map(r=>idx.map(j=>r[j]))};
+}
+function rankOf(s){if(!(s[0]>0))return 0;const tol=1e-7*s[0];return s.filter(v=>v>tol).length;}
+// gradient step with t = 1 on 1/2 ||A(X) - Y||_F^2: observed entries go back to Y, the others keep the current value
+function gradStep(X,Y,mask){return X.map((r,i)=>r.map((v,j)=>mask[i][j]?Y[i][j]:v));}
+// prox step: soft-threshold the singular values at tau
+function proxStep(G,tau){
+  const d=svd(G),m=G.length,n=G[0].length;
+  const sh=d.s.map(v=>Math.max(v-tau,0));
+  const X=[];
+  for(let i=0;i<m;i++){const r=new Array(n).fill(0);
+    for(let k=0;k<n;k++){if(sh[k]===0)continue;const f=d.U[i][k]*sh[k];for(let j=0;j<n;j++)r[j]+=f*d.V[j][k];}
+    X.push(r);}
+  return {X,s:sh};
+}
+function lossTerms(X,s,Y,mask,lam){let f=0;for(let i=0;i<X.length;i++)for(let j=0;j<X[0].length;j++)if(mask[i][j]){const d=X[i][j]-Y[i][j];f+=d*d;}
+  const g=0.5*f,h=lam*s.reduce((a,b)=>a+b,0);return {g,h,total:g+h};}
+// ---------- data ----------
+const USERS=["John","Anne","Scot","Mark","Alice","Maria","Nikos","Eleni"];
+const MOVIES=["Top Gun: Maverick","John Wick 4","Dune: Part Two","Oppenheimer","Barbie","Inside Out 2"];
+const P=[[5,5,4,1,1,2],[1,1,2,5,5,4],[2,1,5,1,4,5],[4,1,1,5,1,2]];
+function mix(W){return W.map(w=>P[0].map((_,j)=>w.reduce((a,wk,k)=>a+wk*P[k][j],0)));}
+const TRUTHS={
+  r1:[1,.8,.6,1,.9,.7,.5,1].map(sc=>[5,5,4,2,2,2].map(v=>v*sc)),
+  r2:mix([[1,0,0],[0,1,0],[.5,.5,0],[1,0,0],[0,1,0],[.3,.7,0],[1,0,0],[0,1,0]]),
+  r3:mix([[1,0,0],[0,1,0],[0,0,1],[.5,.3,.2],[1,0,0],[0,1,0],[0,0,1],[.3,.2,.5]]),
+  r4:mix([[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1],[.5,.5,0,0],[0,0,.5,.5],[.4,.2,.2,.2],[.2,.2,.2,.4]])
+};
+const M_ROWS=8,N_COLS=6;
+function gauss(r){let u=0,v=0;while(u===0)u=r();v=r();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v);}
+const NOISE=(()=>{const r=mulberry(101);return Array.from({length:M_ROWS},()=>Array.from({length:N_COLS},()=>gauss(r)));})();
+const SCORE=(()=>{const r=mulberry(3);return Array.from({length:M_ROWS},()=>Array.from({length:N_COLS},()=>r()));})();
+// ---------- state ----------
+const $=id=>document.getElementById(id);
+const st={view:"cur",plot:"sv",mask:null,M:null,sTruth:null,X:null,sX:null,k:0,phase:"x",hist:[]};
+const zeros=()=>Array.from({length:M_ROWS},()=>new Array(N_COLS).fill(0));
+const lam=()=>+$("lam").value;
+const Yof=()=>{const nz=+$("noise").value;return st.M.map((r,i)=>r.map((v,j)=>st.mask[i][j]?v+nz*NOISE[i][j]:0));};
+function maskFromFraction(){const p=+$("frac").value;st.mask=SCORE.map(r=>r.map(v=>v<p));}
+function pushHist(){const t=lossTerms(st.X,st.sX,Yof(),st.mask,lam());st.hist.push({k:st.k,g:t.g,h:t.h,total:t.total});}
+function reset(){st.X=zeros();st.sX=new Array(N_COLS).fill(0);st.k=0;st.phase="x";st.hist=[];pushHist();}
+function loadPreset(){st.M=TRUTHS[$("preset").value];st.sTruth=svd(st.M).s;reset();}
+function doGrad(){if(st.phase!=="x")return;st.phase="g";}
+function doProx(){if(st.phase!=="g")return;
+  const o=proxStep(gradStep(st.X,Yof(),st.mask),lam());st.X=o.X;st.sX=o.s;st.k++;st.phase="x";pushHist();}
+function iterate(n,tol){
+  if(st.phase==="g")doProx();
+  const Y=Yof(),l=lam();
+  for(let q=0;q<n;q++){
+    const o=proxStep(gradStep(st.X,Y,st.mask),l);
+    let d=0;for(let i=0;i<M_ROWS;i++)for(let j=0;j<N_COLS;j++)d+=(o.X[i][j]-st.X[i][j])**2;
+    st.X=o.X;st.sX=o.s;st.k++;
+    if(st.hist.length<4000)pushHist();
+    if(tol&&Math.sqrt(d)<tol)break;
+  }
+}
+// ---------- drawing ----------
+const FONT="Segoe UI,Roboto,Helvetica Neue,Arial,sans-serif";
+const PLASMA=[[13,8,135],[84,2,163],[139,10,165],[185,50,137],[219,92,104],[244,136,73],[254,188,43],[240,249,33]];
+function plasma(t){t=Math.min(1,Math.max(0,t))*(PLASMA.length-1);const i=Math.min(PLASMA.length-2,Math.floor(t)),f=t-i;
+  const a=PLASMA[i],b=PLASMA[i+1];return [0,1,2].map(k=>Math.round(a[k]+(b[k]-a[k])*f));}
+function fit(cv){const dpr=window.devicePixelRatio||1,r=cv.getBoundingClientRect();
+  const w=Math.max(1,Math.round(r.width*dpr)),h=Math.max(1,Math.round(r.height*dpr));
+  if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h;}
+  const c=cv.getContext("2d");c.setTransform(dpr,0,0,dpr,0,0);c.clearRect(0,0,r.width,r.height);return {c,w:r.width,h:r.height};}
+function fmt(v){const r=Math.round(v*10)/10;return Number.isInteger(r)?String(r):r.toFixed(1);}
+let geo=null;
+function layout(w,h){
+  const nameW=62,barW=56,gap=34,top=104,bottom=8;
+  const cell=Math.max(26,Math.floor(Math.min((w-nameW-gap-barW)/(2*N_COLS),(h-top-bottom)/M_ROWS,66)));
+  const tw=cell*N_COLS,th=cell*M_ROWS,total=nameW+tw+gap+tw+barW,x0=Math.max(0,(w-total)/2);
+  return {cell,top,th,tw,xL:x0+nameW,xR:x0+nameW+tw+gap,xBar:x0+nameW+tw+gap+tw+22};
+}
+function cellStyle(v,vmax){const rgb=plasma(v/(vmax||5)),lum=0.299*rgb[0]+0.587*rgb[1]+0.114*rgb[2];
+  return {fill:"rgb("+rgb.join(",")+")",ink:lum>150?"#1d1f24":"#fff"};}
+function drawTable(c,x,y,g,valueAt,styleAt,label){
+  const cs=g.cell;
+  c.fillStyle="#6b6f78";c.font="600 14px "+FONT;c.textAlign="left";c.textBaseline="alphabetic";c.fillText(label,x,16);
+  c.font="13px "+FONT;c.fillStyle="#1d1f24";
+  for(let j=0;j<N_COLS;j++){c.save();c.translate(x+j*cs+cs/2-2,y-8);c.rotate(-0.62);c.fillText(MOVIES[j],0,0);c.restore();}
+  for(let i=0;i<M_ROWS;i++)for(let j=0;j<N_COLS;j++){
+    const s=styleAt(i,j),cx=x+j*cs,cy=y+i*cs;
+    c.fillStyle=s.fill;c.fillRect(cx+1,cy+1,cs-2,cs-2);
+    if(s.outline){c.save();c.strokeStyle="#fff";c.lineWidth=3;c.strokeRect(cx+3.5,cy+3.5,cs-7,cs-7);
+      c.strokeStyle="#1d1f24";c.lineWidth=2;c.setLineDash([4,3]);c.strokeRect(cx+3.5,cy+3.5,cs-7,cs-7);c.restore();}
+    c.fillStyle=s.ink;c.textAlign="center";c.textBaseline="middle";c.font=(cs>=44?"16px ":"13px ")+FONT;
+    c.fillText(valueAt(i,j),cx+cs/2,cy+cs/2+1);
+  }
+}
+function draw(){
+  const Y=Yof(),mask=st.mask,M=st.M,l=lam();
+  const G=st.phase==="g"?gradStep(st.X,Y,mask):null;
+  const D=G||st.X;                       // matrix currently on screen
+  const sD=G?svd(G).s:st.sX;
+  $("fracO").value=(+$("frac").value).toFixed(2);$("noiseO").value=(+$("noise").value).toFixed(2);$("lamO").value=l.toFixed(2);
+  $("bGrad").disabled=st.phase!=="x";$("bProx").disabled=st.phase!=="g";
+  // tables
+  const {c,w,h}=fit($("cv"));const g=layout(w,h);geo=g;
+  c.fillStyle="#1d1f24";c.font="14px "+FONT;c.textAlign="right";c.textBaseline="middle";
+  for(let i=0;i<M_ROWS;i++)c.fillText(USERS[i],g.xL-8,g.top+i*g.cell+g.cell/2);
+  drawTable(c,g.xL,g.top,g,(i,j)=>mask[i][j]?fmt(Y[i][j]):"?",
+    (i,j)=>mask[i][j]?cellStyle(Y[i][j]):{fill:"#eeeeea",ink:"#9a9da4"},"Observed Y");
+  if(st.view==="truth")drawTable(c,g.xR,g.top,g,(i,j)=>fmt(M[i][j]),(i,j)=>Object.assign(cellStyle(M[i][j]),{outline:!mask[i][j]}),"Truth M");
+  else if(st.view==="err")drawTable(c,g.xR,g.top,g,(i,j)=>fmt(Math.abs(M[i][j]-D[i][j])),(i,j)=>Object.assign(cellStyle(Math.abs(M[i][j]-D[i][j]),2),{outline:!mask[i][j]}),"Error |M − X|");
+  else drawTable(c,g.xR,g.top,g,(i,j)=>fmt(D[i][j]),(i,j)=>Object.assign(cellStyle(D[i][j]),{outline:!mask[i][j]}),G?"After the gradient step":"Estimate X");
+  const bx=g.xBar,by=g.top,bh=g.th,bw=14;
+  for(let y=0;y<bh;y++){const rgb=plasma(1-y/(bh-1));c.fillStyle="rgb("+rgb.join(",")+")";c.fillRect(bx,by+y,bw,1.5);}
+  c.strokeStyle="#dcdcd6";c.lineWidth=1;c.strokeRect(bx+.5,by+.5,bw-1,bh-1);
+  c.fillStyle="#6b6f78";c.font="12px "+FONT;c.textAlign="left";c.textBaseline="middle";
+  const vmax=st.view==="err"?2:5;
+  for(let v=0;v<=vmax;v++)c.fillText(String(v),bx+bw+5,by+bh-(v/vmax)*bh);
+  // right panel
+  if(st.plot==="sv")drawBars(sD,!!G,l);else drawLoss();
+  // readout (for the matrix on screen)
+  let a=0,b=0,e=0,f=0;
+  for(let i=0;i<M_ROWS;i++)for(let j=0;j<N_COLS;j++){const d=(D[i][j]-M[i][j])**2,q=M[i][j]**2;if(mask[i][j]){e+=d;f+=q;}else{a+=d;b+=q;}}
+  $("roK").textContent=String(st.k);
+  $("roRank").textContent=String(rankOf(sD));
+  $("roMiss").textContent=b>0?Math.sqrt(a/b).toFixed(3):"–";
+  $("roObs").textContent=f>0?Math.sqrt(e/f).toFixed(3):"–";
+}
+// singular values: blue = kept, orange = the part the threshold removes, outline = truth, dashed line = threshold
+function drawBars(sRaw,beforeProx,lRaw){
+  const {c,w,h}=fit($("plot"));
+  // everything is divided by the largest singular value of the truth M
+  const nrm=st.sTruth[0],s=sRaw.map(v=>v/nrm),tr=st.sTruth.map(v=>v/nrm),l=lRaw/nrm;
+  const L=30,R=8,T=18,B=22,pw=w-L-R,ph=h-T-B,ymax=1.2,n=s.length,bw=pw/n;
+  const Y=v=>T+ph-Math.min(v,ymax)/ymax*ph;
+  c.strokeStyle="#ecece7";c.lineWidth=1;c.fillStyle="#6b6f78";c.font="12px "+FONT;c.textAlign="right";c.textBaseline="middle";
+  for(const v of [0,0.3,0.6,0.9,1.2]){const y=Math.round(Y(v))+.5;c.beginPath();c.moveTo(L,y);c.lineTo(L+pw,y);c.stroke();c.fillText(String(v),L-5,y);}
+  for(let i=0;i<n;i++){
+    const x=L+i*bw+bw*0.2,ww=bw*0.6,v=s[i];
+    if(beforeProx){
+      const cut=Math.min(v,l);
+      c.fillStyle="rgba(232,128,26,.55)";c.fillRect(x,Y(cut),ww,Y(0)-Y(cut));
+      if(v>l){c.fillStyle="#3b7dd8";c.fillRect(x,Y(v),ww,Y(l)-Y(v));}
+    }else{c.fillStyle="#3b7dd8";c.fillRect(x,Y(v),ww,Y(0)-Y(v));}
+    const t=tr[i];
+    if(t>1e-9){c.strokeStyle="#1d1f24";c.lineWidth=1.5;c.strokeRect(x-3,Y(t),ww+6,Y(0)-Y(t));}
+    c.fillStyle="#1d1f24";c.font="13px "+FONT;c.textAlign="center";c.textBaseline="alphabetic";
+    c.fillText(v<0.005?"0":v.toFixed(2),x+ww/2,Math.min(Y(v),t>1e-9?Y(t):1e9)-4);
+    c.fillStyle="#6b6f78";c.font="12px "+FONT;c.textBaseline="top";
+    c.fillText("σ"+String.fromCharCode(0x2081+i),x+ww/2,T+ph+5);
+  }
+  c.save();c.strokeStyle="#e8801a";c.lineWidth=2;c.setLineDash([6,4]);c.beginPath();c.moveTo(L,Y(l));c.lineTo(L+pw,Y(l));c.stroke();c.restore();
+}
+// loss per iteration: data fit (blue), penalty (orange), total (ink)
+function drawLoss(){
+  const {c,w,h}=fit($("plot"));
+  const L=40,R=74,T=12,B=22,pw=w-L-R,ph=h-T-B,H=st.hist;
+  const kmax=Math.max(20,H[H.length-1].k);
+  let ymax=1;for(const p of H)ymax=Math.max(ymax,p.total);
+  const X=k=>L+k/kmax*pw,Y=v=>T+ph-v/ymax*ph;
+  c.strokeStyle="#ecece7";c.lineWidth=1;c.fillStyle="#6b6f78";c.font="12px "+FONT;c.textAlign="right";c.textBaseline="middle";
+  for(let q=0;q<=4;q++){const v=ymax*q/4,y=Math.round(Y(v))+.5;c.beginPath();c.moveTo(L,y);c.lineTo(L+pw,y);c.stroke();c.fillText(v.toFixed(v<10?1:0),L-5,y);}
+  c.textAlign="center";c.textBaseline="top";
+  for(const k of [0,kmax/2,kmax])c.fillText(String(Math.round(k)),X(k),T+ph+5);
+  const series=[["g","#3b7dd8","data fit"],["h","#e8801a","λ‖X‖*"],["total","#1d1f24","total"]];
+  const used=[];
+  for(const [key,col,name] of series){
+    c.strokeStyle=col;c.lineWidth=2;c.beginPath();
+    H.forEach((p,i)=>{const x=X(p.k),y=Y(p[key]);if(i)c.lineTo(x,y);else c.moveTo(x,y);});c.stroke();
+    const last=H[H.length-1];c.fillStyle=col;c.beginPath();c.arc(X(last.k),Y(last[key]),3,0,6.3);c.fill();
+    let ly=Y(last[key]);for(const u of used)if(Math.abs(ly-u)<14)ly=u+(ly>=u?14:-14);used.push(ly);
+    c.font="13px "+FONT;c.textAlign="left";c.textBaseline="middle";c.fillText(name,L+pw+8,Math.max(T+6,Math.min(T+ph-2,ly)));
+  }
+}
+// ---------- events ----------
+function modes(id,key,attr){$(id).addEventListener("click",ev=>{const b=ev.target.closest("button");if(!b)return;
+  st[key]=b.dataset[attr];for(const x of $(id).children)x.classList.toggle("on",x===b);draw();});}
+modes("viewModes","view","v");modes("plotModes","plot","p");
+$("bGrad").addEventListener("click",()=>{doGrad();draw();});
+$("bProx").addEventListener("click",()=>{doProx();draw();});
+$("bRun").addEventListener("click",()=>{iterate(20,0);draw();});
+$("bConv").addEventListener("click",()=>{iterate(5000,1e-5);draw();});
+$("bReset").addEventListener("click",()=>{reset();draw();});
+$("preset").addEventListener("change",()=>{loadPreset();draw();});
+$("frac").addEventListener("input",()=>{maskFromFraction();draw();});
+$("lam").addEventListener("input",draw);
+$("noise").addEventListener("input",draw);
+$("cv").addEventListener("pointerdown",ev=>{
+  if(!geo)return;const r=$("cv").getBoundingClientRect(),x=ev.clientX-r.left,y=ev.clientY-r.top;
+  const j=Math.floor((x-geo.xL)/geo.cell),i=Math.floor((y-geo.top)/geo.cell);
+  if(i<0||i>=M_ROWS||j<0||j>=N_COLS)return;
+  st.mask[i][j]=!st.mask[i][j];draw();
+});
+window.addEventListener("resize",draw);
+maskFromFraction();loadPreset();draw();
+</script>
+</body>
+</html>
