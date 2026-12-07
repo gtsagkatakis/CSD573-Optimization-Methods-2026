@@ -37,6 +37,13 @@
   <div class="stage"><canvas id="cv"></canvas></div>
   <div class="side">
     <div class="card">
+      <h2>View</h2>
+      <div class="btns">
+        <button id="b2d" class="on">2D</button>
+        <button id="b3d">3D</button>
+      </div>
+    </div>
+    <div class="card">
       <h2>Constraint</h2>
       <div class="btns">
         <button id="bEq" class="on">g(x) = 0</button>
@@ -60,7 +67,7 @@
 </div>
 <script>
 "use strict";
-const S={mode:'eq',shape:'circle',r:1.2,q:1,c:[1.6,1.3],x:[1.2*Math.cos(2.4),1.2*Math.sin(2.4)]};
+const S={view:'2d',yaw:-0.75,pitch:0.6,mode:'eq',shape:'circle',r:1.2,q:1,c:[1.6,1.3],x:[1.2*Math.cos(2.4),1.2*Math.sin(2.4)]};
 const PL=[[13,8,135],[84,2,163],[139,10,165],[185,50,137],[219,92,104],[244,136,73],[254,188,43],[240,249,33]];
 function plasma(t){t=Math.max(0,Math.min(1,t));const s=t*(PL.length-1),i=Math.min(PL.length-2,Math.floor(s)),u=s-i;const a=PL[i],b=PL[i+1];return `rgb(${a.map((v,k)=>Math.round(v+(b[k]-v)*u)).join(',')})`;}
 // ---- math ----
@@ -102,6 +109,7 @@ function ellipse(level,col,lw,dash){const a=Math.sqrt(level),b=Math.sqrt(level/S
 function fmt(v,d=2){return (Math.abs(v)<5e-4?0:v).toFixed(d);}
 function draw(){
   ctx.clearRect(0,0,W,H);
+  if(S.view==='3d'){draw3d();return;}
   // grid + axes
   ctx.strokeStyle='#efefea';ctx.lineWidth=1;
   for(let k=-R;k<=R;k++){let a=P([k,-R]),b=P([k,R]);ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();a=P([-R,k]);b=P([R,k]);ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();}
@@ -142,6 +150,63 @@ function draw(){
   item('x','#e8801a','o');item('x*','#1d1f24','d');item('c','#1d1f24','x');item('−∇f(x)','#1f5fbf','a');item('∇g(x)','#2a9d5c','a');
   readout(sol);
 }
+
+// ---- 3D view ----
+const FMAX=12, ZS=2.4;
+const zOf=x=>Math.min(f(x),FMAX)/FMAX*ZS;
+function proj3(x,y,z){const cy=Math.cos(S.yaw),sy=Math.sin(S.yaw),cp=Math.cos(S.pitch),sp=Math.sin(S.pitch);
+  const xr=cy*x-sy*y, yr=sy*x+cy*y, zc=z-ZS/2;
+  const s3=Math.min(W,H)/(2*R)*0.85;
+  return [W/2+xr*s3, H/2+20-(yr*sp+zc*cp)*s3, yr*cp-zc*sp];}
+function poly3(pts,fill,stroke,lw){ctx.beginPath();pts.forEach((p,i)=>{const q=proj3(...p);i?ctx.lineTo(q[0],q[1]):ctx.moveTo(q[0],q[1]);});ctx.closePath();if(fill){ctx.fillStyle=fill;ctx.fill();}if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=lw||1;ctx.stroke();}}
+function line3(pts,col,lw,dash){ctx.strokeStyle=col;ctx.lineWidth=lw;ctx.setLineDash(dash||[]);ctx.beginPath();let pen=false;
+  pts.forEach(p=>{if(!p){pen=false;return;}const q=proj3(...p);pen?ctx.lineTo(q[0],q[1]):ctx.moveTo(q[0],q[1]);pen=true;});ctx.stroke();ctx.setLineDash([]);}
+function dot3(p,col,r){const q=proj3(...p);ctx.fillStyle=col;ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.beginPath();ctx.arc(q[0],q[1],r,0,2*Math.PI);ctx.fill();ctx.stroke();}
+function curvePts(n){const out=[];if(S.shape==='circle'){for(let i=0;i<=n;i++)out.push(curve(-Math.PI+2*Math.PI*i/n));}
+  else{for(let i=0;i<=n;i++){const c=curve(-10+20*i/n);if(Math.abs(c[0])<=R&&Math.abs(c[1])<=R)out.push(c);}}return out;}
+function arrow3(a,d,col,len){const n=nrm(d);if(n<1e-9)return;const A=proj3(a[0],a[1],0),B=proj3(a[0]+d[0]/n*len,a[1]+d[1]/n*len,0);
+  ctx.strokeStyle=col;ctx.fillStyle=col;ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(A[0],A[1]);ctx.lineTo(B[0],B[1]);ctx.stroke();
+  const ang=Math.atan2(B[1]-A[1],B[0]-A[0]);ctx.beginPath();ctx.moveTo(B[0],B[1]);ctx.lineTo(B[0]-12*Math.cos(ang-0.4),B[1]-12*Math.sin(ang-0.4));ctx.lineTo(B[0]-12*Math.cos(ang+0.4),B[1]-12*Math.sin(ang+0.4));ctx.closePath();ctx.fill();}
+function draw3d(){
+  // floor
+  for(let k=-R;k<=R;k++){line3([[k,-R,0],[k,R,0]],'#efefea',1);line3([[-R,k,0],[R,k,0]],'#efefea',1);}
+  line3([[-R,0,0],[R,0,0]],'#b9bbb5',1);line3([[0,-R,0],[0,R,0]],'#b9bbb5',1);
+  ctx.fillStyle='#6b6f78';ctx.font='14px "Segoe UI",Roboto,Arial';let q=proj3(R+0.25,0,0);ctx.fillText('x₁',q[0],q[1]);q=proj3(0,R+0.25,0);ctx.fillText('x₂',q[0],q[1]);
+  if(S.mode==='in'){if(S.shape==='circle'){const pts=[];for(let i=0;i<64;i++){const t=2*Math.PI*i/64;pts.push([S.r*Math.cos(t),S.r*Math.sin(t),0]);}poly3(pts,'rgba(59,125,216,.14)');}
+    else{const pts=[];const M=40;for(let i=0;i<=M;i++)for(let j=0;j<=M;j++){} // half-plane: clip box against x1+x2<=r
+      const box=[[-R,-R],[R,-R],[R,R],[-R,R]],out=[];for(let i=0;i<4;i++){const a=box[i],b=box[(i+1)%4],ga=a[0]+a[1]-S.r,gb=b[0]+b[1]-S.r;if(ga<=0)out.push([a[0],a[1],0]);if(ga*gb<0){const t=ga/(ga-gb);out.push([a[0]+t*(b[0]-a[0]),a[1]+t*(b[1]-a[1]),0]);}}
+      if(out.length>2)poly3(out,'rgba(59,125,216,.14)');}}
+  const cp=curvePts(240);
+  line3(cp.map(c=>[c[0],c[1],0]),'#3b7dd8',2,[6,5]);
+  // surface quads, painter's order
+  const N=34,h=2*R/N,quads=[];
+  for(let i=0;i<N;i++)for(let j=0;j<N;j++){const x0=-R+i*h,y0=-R+j*h,cs=[[x0,y0],[x0+h,y0],[x0+h,y0+h],[x0,y0+h]];
+    const fv=cs.map(c=>f(c));if(Math.max(...fv)>FMAX)continue;
+    const pts=cs.map((c,k)=>[c[0],c[1],fv[k]/FMAX*ZS]);const m=pts.reduce((a,p)=>[a[0]+p[0]/4,a[1]+p[1]/4,a[2]+p[2]/4],[0,0,0]);
+    quads.push({pts,d:proj3(...m)[2],t:(fv[0]+fv[1]+fv[2]+fv[3])/4/FMAX});}
+  quads.sort((a,b)=>b.d-a.d);
+  for(const qd of quads){const col=plasma(0.08+0.85*qd.t).replace('rgb','rgba').replace(')',',0.72)');poly3(qd.pts,col,'rgba(255,255,255,0.35)',0.6);}
+  // curtain and lifted constraint curve
+  for(let i=0;i<cp.length;i+=8){const c=cp[i];if(f(c)<=FMAX)line3([[c[0],c[1],0],[c[0],c[1],zOf(c)]],'rgba(59,125,216,.35)',1);}
+  const lifted=cp.map(c=>f(c)<=FMAX?[c[0],c[1],zOf(c)]:null);line3(lifted,'#3b7dd8',3.5);
+  const sol=solve(),fs=f(sol.xs);
+  // level curve of f through x* (horizontal slice)
+  if(fs>1e-6&&fs<FMAX){const a=Math.sqrt(fs),b=Math.sqrt(fs/S.q),pts=[];for(let i=0;i<=120;i++){const t=2*Math.PI*i/120,x=S.c[0]+a*Math.cos(t),y=S.c[1]+b*Math.sin(t);pts.push(Math.abs(x)<=R&&Math.abs(y)<=R?[x,y,fs/FMAX*ZS]:null);}line3(pts,'#1d1f24',1.8,[6,5]);}
+  // c, x*, x
+  q=proj3(S.c[0],S.c[1],0);ctx.strokeStyle='#1d1f24';ctx.lineWidth=2.5;ctx.beginPath();ctx.moveTo(q[0]-7,q[1]-7);ctx.lineTo(q[0]+7,q[1]+7);ctx.moveTo(q[0]+7,q[1]-7);ctx.lineTo(q[0]-7,q[1]+7);ctx.stroke();
+  const X=S.x;
+  arrow3(X,gradf(X).map(v=>-v),'#1f5fbf',0.75);arrow3(X,gradg(X),'#2a9d5c',0.75);
+  for(const [pt,col,r] of [[sol.xs,'#1d1f24',6],[X,'#e8801a',8]]){if(f(pt)<=FMAX){line3([[pt[0],pt[1],0],[pt[0],pt[1],zOf(pt)]],col,1.5,[4,4]);dot3([pt[0],pt[1],zOf(pt)],col,r);}dot3([pt[0],pt[1],0],col,r*0.6);}
+  // legend
+  ctx.font='14px "Segoe UI",Roboto,Arial';let lx=14,ly=22;
+  const item=(txt,col,kind)=>{ctx.fillStyle=col;ctx.strokeStyle=col;ctx.lineWidth=3;
+    if(kind==='a'){ctx.beginPath();ctx.moveTo(lx,ly-5);ctx.lineTo(lx+18,ly-5);ctx.stroke();}
+    else if(kind==='x'){ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(lx+4,ly-10);ctx.lineTo(lx+14,ly);ctx.moveTo(lx+14,ly-10);ctx.lineTo(lx+4,ly);ctx.stroke();}
+    else{ctx.beginPath();ctx.arc(lx+9,ly-5,kind==='o'?7:5,0,2*Math.PI);ctx.fill();}
+    ctx.fillStyle='#1d1f24';ctx.fillText(txt,lx+24,ly);lx+=ctx.measureText(txt).width+44;};
+  item('x','#e8801a','o');item('x*','#1d1f24','d');item('c','#1d1f24','x');item('−∇f(x)','#1f5fbf','a');item('∇g(x)','#2a9d5c','a');item('f on g(x) = 0','#3b7dd8','a');
+  readout(sol);
+}
 function readout(sol){
   const X=S.x,gf=gradf(X),gg=gradg(X);let ang='—';
   if(nrm(gf)>1e-6&&nrm(gg)>1e-6){const c=-dot(gf,gg)/(nrm(gf)*nrm(gg));ang=(Math.acos(Math.max(-1,Math.min(1,c)))*180/Math.PI).toFixed(1)+'°';}
@@ -151,15 +216,19 @@ function readout(sol){
 }
 // ---- interaction ----
 let drag=null;
+let rot=null;
 cv.addEventListener('pointerdown',e=>{const b=cv.getBoundingClientRect(),p=[e.clientX-b.left,e.clientY-b.top];
+  if(S.view==='3d'){rot=[e.clientX,e.clientY];cv.setPointerCapture(e.pointerId);return;}
   const dx=Math.hypot(...P(S.x).map((v,i)=>v-p[i])),dc=Math.hypot(...P(S.c).map((v,i)=>v-p[i]));
   drag=dc<18&&dc<dx?'c':'x';cv.setPointerCapture(e.pointerId);move(p);});
-cv.addEventListener('pointermove',e=>{if(!drag)return;const b=cv.getBoundingClientRect();move([e.clientX-b.left,e.clientY-b.top]);});
-cv.addEventListener('pointerup',()=>drag=null);
+cv.addEventListener('pointermove',e=>{if(rot){S.yaw+=(e.clientX-rot[0])*0.01;S.pitch=Math.max(0.1,Math.min(1.45,S.pitch+(e.clientY-rot[1])*0.01));rot=[e.clientX,e.clientY];draw();return;}if(!drag)return;const b=cv.getBoundingClientRect();move([e.clientX-b.left,e.clientY-b.top]);});
+cv.addEventListener('pointerup',()=>{drag=null;rot=null;});
 function clampR(p){return [Math.max(-R,Math.min(R,p[0])),Math.max(-R,Math.min(R,p[1]))];}
 function move(p){const u=clampR(U(p));if(drag==='c')S.c=u;else S.x=projectX(u);draw();}
 function setMode(m){S.mode=m;bEq.classList.toggle('on',m==='eq');bIn.classList.toggle('on',m==='in');S.x=projectX(S.x);draw();}
-const bEq=document.getElementById('bEq'),bIn=document.getElementById('bIn');
+const bEq=document.getElementById('bEq'),bIn=document.getElementById('bIn'),b2d=document.getElementById('b2d'),b3d=document.getElementById('b3d');
+function setView(v){S.view=v;b2d.classList.toggle('on',v==='2d');b3d.classList.toggle('on',v==='3d');draw();}
+b2d.onclick=()=>setView('2d');b3d.onclick=()=>setView('3d');
 bEq.onclick=()=>setMode('eq');bIn.onclick=()=>setMode('in');
 document.getElementById('shape').onchange=e=>{S.shape=e.target.value;S.x=projectX(S.x);draw();};
 const rI=document.getElementById('r'),qI=document.getElementById('q');
