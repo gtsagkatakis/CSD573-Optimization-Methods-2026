@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lagrange multipliers and constraints</title>
+<style>
+  :root{--bg:#fbfbf9;--ink:#1d1f24;--muted:#6b6f78;--line:#dcdcd6;--blue:#3b7dd8;--orange:#e8801a;--v1:#1f5fbf;--v2:#2a9d5c;--v3:#8a4fc9;}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:16px "Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+  header{padding:14px 22px 6px}
+  h1{font-size:22px;font-weight:600;margin:0}
+  .wrap{display:grid;grid-template-columns:1fr 340px;gap:16px;padding:10px 22px 22px}
+  @media (max-width:900px){.wrap{grid-template-columns:1fr}}
+  .stage{background:#fff;border:1px solid var(--line);border-radius:6px;min-height:520px;position:relative}
+  canvas#cv{width:100%;height:100%;display:block;touch-action:none;position:absolute;inset:0}
+  .side{display:flex;flex-direction:column;gap:12px}
+  .card{background:#fff;border:1px solid var(--line);border-radius:6px;padding:12px 14px}
+  .card h2{font-size:14px;font-weight:600;color:var(--muted);margin:0 0 10px}
+  .btns{display:flex;gap:6px;flex-wrap:wrap}
+  button{font:inherit;font-size:15px;padding:6px 10px;border:1px solid #b9bbb5;background:#fff;border-radius:5px;cursor:pointer}
+  button.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+  select{font:inherit;font-size:15px;padding:4px 6px;width:100%;margin-top:10px}
+  .row{display:flex;align-items:center;gap:10px;margin:6px 0}
+  .row label{min-width:24px}
+  .row input[type=range]{flex:1}
+  output{font-variant-numeric:tabular-nums;min-width:44px;text-align:right}
+  table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;font-size:15px}
+  td{padding:3px 0}
+  td.v{text-align:right;white-space:nowrap}
+  .sep td{border-top:1px solid var(--line);padding-top:6px}
+</style>
+</head>
+<body>
+<header><h1>Lagrange multipliers and constraints</h1></header>
+<div class="wrap">
+  <div class="stage"><canvas id="cv"></canvas></div>
+  <div class="side">
+    <div class="card">
+      <h2>Constraint</h2>
+      <div class="btns">
+        <button id="bEq" class="on">g(x) = 0</button>
+        <button id="bIn">g(x) ≤ 0</button>
+      </div>
+      <select id="shape">
+        <option value="circle">Circle: g(x) = x₁² + x₂² − r²</option>
+        <option value="line">Line: g(x) = x₁ + x₂ − r</option>
+      </select>
+      <div class="row"><label>r</label><input id="r" type="range" min="0.4" max="2.4" step="0.05" value="1.2"><output id="rO"></output></div>
+    </div>
+    <div class="card">
+      <h2>Objective f(x) = (x₁ − c₁)² + q (x₂ − c₂)²</h2>
+      <div class="row"><label>q</label><input id="q" type="range" min="0.3" max="3" step="0.05" value="1"><output id="qO"></output></div>
+    </div>
+    <div class="card">
+      <h2>Readout</h2>
+      <table id="ro"></table>
+    </div>
+  </div>
+</div>
+<script>
+"use strict";
+const S={mode:'eq',shape:'circle',r:1.2,q:1,c:[1.6,1.3],x:[1.2*Math.cos(2.4),1.2*Math.sin(2.4)]};
+const PL=[[13,8,135],[84,2,163],[139,10,165],[185,50,137],[219,92,104],[244,136,73],[254,188,43],[240,249,33]];
+function plasma(t){t=Math.max(0,Math.min(1,t));const s=t*(PL.length-1),i=Math.min(PL.length-2,Math.floor(s)),u=s-i;const a=PL[i],b=PL[i+1];return `rgb(${a.map((v,k)=>Math.round(v+(b[k]-v)*u)).join(',')})`;}
+// ---- math ----
+const f=x=>(x[0]-S.c[0])**2+S.q*(x[1]-S.c[1])**2;
+const gradf=x=>[2*(x[0]-S.c[0]),2*S.q*(x[1]-S.c[1])];
+const g=x=>S.shape==='circle'?x[0]*x[0]+x[1]*x[1]-S.r*S.r:x[0]+x[1]-S.r;
+const gradg=x=>S.shape==='circle'?[2*x[0],2*x[1]]:[1,1];
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1], nrm=a=>Math.hypot(a[0],a[1]);
+function curve(s){ // parametrisation of g(x)=0
+  if(S.shape==='circle') return [S.r*Math.cos(s),S.r*Math.sin(s)];
+  return [S.r/2+s/Math.SQRT2,S.r/2-s/Math.SQRT2];
+}
+function argminCurve(){
+  const [a,b]=S.shape==='circle'?[-Math.PI,Math.PI]:[-8,8];
+  const N=1440;let best=a,bv=Infinity;
+  for(let i=0;i<=N;i++){const s=a+(b-a)*i/N,v=f(curve(s));if(v<bv){bv=v;best=s;}}
+  let lo=best-(b-a)/N,hi=best+(b-a)/N;const gr=(Math.sqrt(5)-1)/2;
+  for(let k=0;k<80;k++){const m1=hi-gr*(hi-lo),m2=lo+gr*(hi-lo);if(f(curve(m1))<f(curve(m2)))hi=m2;else lo=m1;}
+  return curve((lo+hi)/2);
+}
+function solve(){
+  let xs;
+  if(S.mode==='in'&&g(S.c)<=0) xs=S.c.slice(); else xs=argminCurve();
+  const gg=gradg(xs);let lam=-dot(gradf(xs),gg)/dot(gg,gg);
+  if(S.mode==='in'&&g(S.c)<=0) lam=0;
+  return {xs,lam};
+}
+function projectX(p){ // keep x on the constraint (eq) or in the feasible set (in)
+  if(S.shape==='circle'){const n=nrm(p)||1e-9;if(S.mode==='eq'||n>S.r)return [p[0]*S.r/n,p[1]*S.r/n];return p;}
+  const v=p[0]+p[1]-S.r;if(S.mode==='eq'||v>0)return [p[0]-v/2,p[1]-v/2];return p;
+}
+// ---- drawing ----
+const cv=document.getElementById('cv'),ctx=cv.getContext('2d');
+const R=3;let W,H,sc,ox,oy;
+function resize(){const b=cv.parentElement.getBoundingClientRect(),d=devicePixelRatio||1;cv.width=b.width*d;cv.height=b.height*d;ctx.setTransform(d,0,0,d,0,0);W=b.width;H=b.height;sc=Math.min(W,H)/(2*R)*0.96;ox=W/2;oy=H/2;draw();}
+const P=x=>[ox+x[0]*sc,oy-x[1]*sc], U=p=>[(p[0]-ox)/sc,(oy-p[1])/sc];
+function arrow(a,d,col,len){const n=nrm(d);if(n<1e-9)return;const e=[a[0]+d[0]/n*len,a[1]+d[1]/n*len];const A=P(a),B=P(e);ctx.strokeStyle=col;ctx.fillStyle=col;ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(A[0],A[1]);ctx.lineTo(B[0],B[1]);ctx.stroke();const ang=Math.atan2(B[1]-A[1],B[0]-A[0]);ctx.beginPath();ctx.moveTo(B[0],B[1]);ctx.lineTo(B[0]-12*Math.cos(ang-0.4),B[1]-12*Math.sin(ang-0.4));ctx.lineTo(B[0]-12*Math.cos(ang+0.4),B[1]-12*Math.sin(ang+0.4));ctx.closePath();ctx.fill();}
+function ellipse(level,col,lw,dash){const a=Math.sqrt(level),b=Math.sqrt(level/S.q),C=P(S.c);ctx.strokeStyle=col;ctx.lineWidth=lw;ctx.setLineDash(dash||[]);ctx.beginPath();ctx.ellipse(C[0],C[1],a*sc,b*sc,0,0,2*Math.PI);ctx.stroke();ctx.setLineDash([]);}
+function fmt(v,d=2){return (Math.abs(v)<5e-4?0:v).toFixed(d);}
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  // grid + axes
+  ctx.strokeStyle='#efefea';ctx.lineWidth=1;
+  for(let k=-R;k<=R;k++){let a=P([k,-R]),b=P([k,R]);ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();a=P([-R,k]);b=P([R,k]);ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();}
+  ctx.strokeStyle='#b9bbb5';let a=P([-R,0]),b=P([R,0]);ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();a=P([0,-R]);b=P([0,R]);ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();
+  ctx.fillStyle='#6b6f78';ctx.font='14px "Segoe UI",Roboto,Arial';ctx.fillText('x₁',P([R,0])[0]-20,P([R,0])[1]-6);ctx.fillText('x₂',P([0,R])[0]+6,P([0,R])[1]+16);
+  ctx.save();ctx.beginPath();ctx.rect(P([-R,R])[0],P([-R,R])[1],2*R*sc,2*R*sc);ctx.clip();
+  // feasible set (inequality)
+  if(S.mode==='in'){ctx.fillStyle='rgba(59,125,216,.14)';ctx.beginPath();
+    if(S.shape==='circle'){const C=P([0,0]);ctx.arc(C[0],C[1],S.r*sc,0,2*Math.PI);}
+    else{const p1=P([S.r+R*3,-R*3]),p2=P([S.r-R*3,R*3]),p3=P([-R*3,-R*3]);ctx.moveTo(p1[0],p1[1]);ctx.lineTo(p2[0],p2[1]);ctx.lineTo(p3[0],p3[1]);ctx.closePath();}
+    ctx.fill();}
+  // contours of f
+  const levels=[0.05,0.2,0.45,0.8,1.3,2,3,4.5,6.5,9,12.5,17];
+  levels.forEach((L,i)=>ellipse(L,plasma(0.08+0.8*i/(levels.length-1)),1.4));
+  const sol=solve();
+  const fs=f(sol.xs);if(fs>1e-6)ellipse(fs,'#1d1f24',1.6,[6,5]);
+  // constraint curve
+  ctx.strokeStyle='#3b7dd8';ctx.lineWidth=3;ctx.beginPath();
+  if(S.shape==='circle'){const C=P([0,0]);ctx.arc(C[0],C[1],S.r*sc,0,2*Math.PI);}
+  else{const p1=P(curve(-10)),p2=P(curve(10));ctx.moveTo(p1[0],p1[1]);ctx.lineTo(p2[0],p2[1]);}
+  ctx.stroke();
+  // gradients at x
+  const X=S.x;arrow(X,gradf(X).map(v=>-v),'#1f5fbf',0.75);arrow(X,gradg(X),'#2a9d5c',0.75);
+  // unconstrained minimiser c
+  const C=P(S.c);ctx.strokeStyle='#1d1f24';ctx.lineWidth=2.5;ctx.beginPath();ctx.moveTo(C[0]-7,C[1]-7);ctx.lineTo(C[0]+7,C[1]+7);ctx.moveTo(C[0]+7,C[1]-7);ctx.lineTo(C[0]-7,C[1]+7);ctx.stroke();
+  // x*
+  const Q=P(sol.xs);ctx.fillStyle='#1d1f24';ctx.beginPath();ctx.arc(Q[0],Q[1],5.5,0,2*Math.PI);ctx.fill();
+  // x
+  const XP=P(X);ctx.fillStyle='#e8801a';ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.beginPath();ctx.arc(XP[0],XP[1],8,0,2*Math.PI);ctx.fill();ctx.stroke();
+  ctx.restore();
+  // legend
+  ctx.font='14px "Segoe UI",Roboto,Arial';let lx=14,ly=22;
+  const item=(txt,col,kind)=>{ctx.fillStyle=col;ctx.strokeStyle=col;ctx.lineWidth=3;
+    if(kind==='a'){ctx.beginPath();ctx.moveTo(lx,ly-5);ctx.lineTo(lx+18,ly-5);ctx.stroke();}
+    else if(kind==='x'){ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(lx+4,ly-10);ctx.lineTo(lx+14,ly);ctx.moveTo(lx+14,ly-10);ctx.lineTo(lx+4,ly);ctx.stroke();}
+    else{ctx.beginPath();ctx.arc(lx+9,ly-5,kind==='o'?7:5,0,2*Math.PI);ctx.fill();}
+    ctx.fillStyle='#1d1f24';ctx.fillText(txt,lx+24,ly);lx+=ctx.measureText(txt).width+44;};
+  item('x','#e8801a','o');item('x*','#1d1f24','d');item('c','#1d1f24','x');item('−∇f(x)','#1f5fbf','a');item('∇g(x)','#2a9d5c','a');
+  readout(sol);
+}
+function readout(sol){
+  const X=S.x,gf=gradf(X),gg=gradg(X);let ang='—';
+  if(nrm(gf)>1e-6&&nrm(gg)>1e-6){const c=-dot(gf,gg)/(nrm(gf)*nrm(gg));ang=(Math.acos(Math.max(-1,Math.min(1,c)))*180/Math.PI).toFixed(1)+'°';}
+  const rows=[['x',`(${fmt(X[0])}, ${fmt(X[1])})`],['f(x)',fmt(f(X),3)],['g(x)',fmt(g(X),3)],['angle(−∇f(x), ∇g(x))',ang],
+    ['x*',`(${fmt(sol.xs[0])}, ${fmt(sol.xs[1])})`,1],['f(x*)',fmt(f(sol.xs),3)],['g(x*)',fmt(g(sol.xs),3)],['λ*',fmt(sol.lam,3)]];
+  document.getElementById('ro').innerHTML=rows.map(r=>`<tr${r[2]?' class="sep"':''}><td>${r[0]}</td><td class="v">${r[1]}</td></tr>`).join('');
+}
+// ---- interaction ----
+let drag=null;
+cv.addEventListener('pointerdown',e=>{const b=cv.getBoundingClientRect(),p=[e.clientX-b.left,e.clientY-b.top];
+  const dx=Math.hypot(...P(S.x).map((v,i)=>v-p[i])),dc=Math.hypot(...P(S.c).map((v,i)=>v-p[i]));
+  drag=dc<18&&dc<dx?'c':'x';cv.setPointerCapture(e.pointerId);move(p);});
+cv.addEventListener('pointermove',e=>{if(!drag)return;const b=cv.getBoundingClientRect();move([e.clientX-b.left,e.clientY-b.top]);});
+cv.addEventListener('pointerup',()=>drag=null);
+function clampR(p){return [Math.max(-R,Math.min(R,p[0])),Math.max(-R,Math.min(R,p[1]))];}
+function move(p){const u=clampR(U(p));if(drag==='c')S.c=u;else S.x=projectX(u);draw();}
+function setMode(m){S.mode=m;bEq.classList.toggle('on',m==='eq');bIn.classList.toggle('on',m==='in');S.x=projectX(S.x);draw();}
+const bEq=document.getElementById('bEq'),bIn=document.getElementById('bIn');
+bEq.onclick=()=>setMode('eq');bIn.onclick=()=>setMode('in');
+document.getElementById('shape').onchange=e=>{S.shape=e.target.value;S.x=projectX(S.x);draw();};
+const rI=document.getElementById('r'),qI=document.getElementById('q');
+function sync(){S.r=+rI.value;S.q=+qI.value;document.getElementById('rO').value=S.r.toFixed(2);document.getElementById('qO').value=S.q.toFixed(2);S.x=projectX(S.x);}
+rI.oninput=()=>{sync();draw();};qI.oninput=()=>{sync();draw();};
+sync();addEventListener('resize',resize);resize();
+</script>
+</body>
+</html>

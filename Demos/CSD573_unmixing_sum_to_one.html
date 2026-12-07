@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spectral unmixing with a sum-to-one constraint</title>
+<style>
+  :root{--bg:#fbfbf9;--ink:#1d1f24;--muted:#6b6f78;--line:#dcdcd6;--orange:#e8801a}
+  *{box-sizing:border-box}
+  html,body{height:100%}body{margin:0;overflow:hidden;background:var(--bg);color:var(--ink);font:16px "Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+  header{padding:10px 22px 4px;height:44px}
+  h1{font-size:22px;font-weight:600;margin:0}
+  .wrap{display:grid;grid-template-columns:1fr 330px;gap:14px;padding:6px 22px 12px;height:calc(100vh - 44px);align-items:stretch}
+  @media (max-width:980px){.wrap{grid-template-columns:1fr}}
+  .stage{background:#fff;border:1px solid var(--line);border-radius:6px;height:100%;min-height:0;display:grid;grid-template-columns:1fr 1.15fr;gap:10px;padding:12px}
+  .pane{position:relative;height:100%;min-height:0}
+  .pane canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
+  .side{display:flex;flex-direction:column;gap:8px;min-height:0}
+  .card{background:#fff;border:1px solid var(--line);border-radius:6px;padding:8px 12px}
+  .card h2{font-size:14px;font-weight:600;color:var(--muted);margin:0 0 6px}
+  .btns{display:flex;gap:6px;flex-wrap:wrap}
+  button{font:inherit;font-size:15px;padding:6px 10px;border:1px solid #b9bbb5;background:#fff;border-radius:5px;cursor:pointer}
+  button.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+  .row{display:flex;align-items:center;gap:10px;margin:3px 0}
+  .row label{min-width:92px}
+  .row input[type=range]{flex:1}
+  output{font-variant-numeric:tabular-nums;min-width:44px;text-align:right}
+  #bars{width:100%;flex:1 1 auto;min-height:60px;height:0;display:block}
+  .card.grow{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
+  .card{flex:0 0 auto}
+  table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;font-size:15px}
+  td{padding:3px 0} td.v{text-align:right;white-space:nowrap}
+</style>
+</head>
+<body>
+<header><h1>Spectral unmixing with a sum-to-one constraint</h1></header>
+<div class="wrap">
+  <div class="stage">
+    <div class="pane"><canvas id="scene"></canvas></div>
+    <div class="pane"><canvas id="spec"></canvas></div>
+  </div>
+  <div class="side">
+    <div class="card">
+      <h2>Solution</h2>
+      <div class="btns">
+        <button id="bLS" class="on">Least squares</button>
+        <button id="bS1">Σa = 1 (Lagrange)</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Pixel</h2>
+      <div class="row"><label>noise σ</label><input id="noise" type="range" min="0" max="0.04" step="0.001" value="0.012"><output id="noiseO"></output></div>
+      <div class="row"><label>illumination</label><input id="illum" type="range" min="0.6" max="1.3" step="0.01" value="1"><output id="illumO"></output></div>
+    </div>
+    <div class="card grow">
+      <h2>Abundances</h2>
+      <canvas id="bars"></canvas>
+    </div>
+    <div class="card">
+      <h2>Readout</h2>
+      <table id="ro"></table>
+    </div>
+  </div>
+</div>
+<script>
+"use strict";
+// ---------- synthetic endmembers ----------
+const NB=60, WL=Array.from({length:NB},(_,i)=>400+i*(2100/(NB-1)));
+const gauss=(w,c,s)=>Math.exp(-0.5*((w-c)/s)**2);
+const sig=(w,c,s)=>1/(1+Math.exp(-(w-c)/s));
+function water(w,depth){return 1-depth*(gauss(w,1450,60)+1.3*gauss(w,1940,70))}
+function vegetation(w,nir,swir,vis){
+  let r=vis*(0.04+0.06*gauss(w,550,40)-0.02*gauss(w,670,25))+ (nir-0.05)*sig(w,715,18)*(1-0.08*Math.max(0,w-800)/500)*(w<1300?1:0);
+  if(w>=1300) r=nir*0.86-(nir-swir)*Math.min(1,(w-1300)/600)*0.8;
+  return Math.max(0.02,r*water(w,0.55));
+}
+const MAT=[
+  {name:'asphalt',col:'#555555',f:w=>0.05+0.06*(w-400)/2100+0.01*gauss(w,2300,80)},
+  {name:'grass',  col:'#2a9d5c',f:w=>vegetation(w,0.50,0.30,1.0)},
+  {name:'tree',   col:'#1f5fbf',f:w=>vegetation(w,0.40,0.20,0.5)},
+  {name:'roof',   col:'#8a4fc9',f:w=>(0.28+0.12*sig(w,700,120)-0.04*gauss(w,2200,90))*water(w,0.12)}
+];
+const K=MAT.length;
+const A=WL.map(w=>MAT.map(m=>m.f(w)));            // NB x K
+// ---------- synthetic scene (sharp edges) ----------
+const N=80, BS=10;   // scene cells, side of the sensor pixel (in cells)
+function seeded(s){return ()=>{s=(s*1664525+1013904223)>>>0;return s/4294967296;}}
+const lab=[];for(let i=0;i<N;i++){lab.push([]);for(let j=0;j<N;j++){
+  const u=i/2,v=j/2;let k=1; // grass
+  if(Math.abs(v-u*0.35-12)<3.2) k=0;                         // road
+  if((u>4&&u<15&&v>24&&v<36)||(u>26&&u<36&&v>3&&v<13)) k=3;   // roofs
+  for(const [ci,cj,r] of [[22,28,4.5],[30,24,3.5],[8,8,4],[15,5,3],[34,34,4]]) if((u-ci)**2+(v-cj)**2<r*r) k=2; // trees
+  lab[i].push(k);}}
+function trueAb(i0,j0){const a=new Array(K).fill(0);for(let i=i0;i<i0+BS;i++)for(let j=j0;j<j0+BS;j++)a[lab[i][j]]++;return a.map(v=>v/(BS*BS));}
+function noiseAt(i0,j0){const r=seeded((i0*977+j0*131+7)>>>0);const v=[];for(let b=0;b<NB;b++){const u=Math.max(1e-9,r()),u2=r();v.push(Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*u2));}return v;}
+const S={pi:38,pj:44,mode:'ls',noise:0.012,illum:1};
+// ---------- linear algebra ----------
+function solve(M,b){const n=b.length,a=M.map((r,i)=>[...r,b[i]]);
+  for(let c=0;c<n;c++){let p=c;for(let r=c+1;r<n;r++)if(Math.abs(a[r][c])>Math.abs(a[p][c]))p=r;[a[c],a[p]]=[a[p],a[c]];
+    for(let r=0;r<n;r++){if(r===c)continue;const f=a[r][c]/a[c][c];for(let k=c;k<=n;k++)a[r][k]-=f*a[c][k];}}
+  return a.map((r,i)=>r[n]/r[i]);}
+const AtA=MAT.map((_,p)=>MAT.map((_,q)=>A.reduce((s,r)=>s+r[p]*r[q],0)));
+function pixel(){const a=trueAb(S.pi,S.pj),nz=noiseAt(S.pi,S.pj);
+  return A.map((r,b)=>S.illum*r.reduce((s,v,k)=>s+v*a[k],0)+S.noise*nz[b]);}
+function unmix(y){
+  const Aty=MAT.map((_,k)=>A.reduce((s,r,b)=>s+r[k]*y[b],0));
+  const aLS=solve(AtA,Aty), w=solve(AtA,new Array(K).fill(1));
+  const nu=(aLS.reduce((s,v)=>s+v,0)-1)/w.reduce((s,v)=>s+v,0);
+  const a1=aLS.map((v,k)=>v-nu*w[k]);
+  return {aLS,a1,nu};}
+// ---------- drawing ----------
+const scv=document.getElementById('scene'),spv=document.getElementById('spec'),bcv=document.getElementById('bars');
+function fit(cv){const b=cv.getBoundingClientRect(),d=devicePixelRatio||1;cv.width=b.width*d;cv.height=b.height*d;const c=cv.getContext('2d');c.setTransform(d,0,0,d,0,0);return [c,b.width,b.height];}
+const bandAt=w=>WL.reduce((bi,v,i)=>Math.abs(v-w)<Math.abs(WL[bi]-w)?i:bi,0);
+const RGBB=[bandAt(650),bandAt(550),bandAt(470)];
+let sceneGeom=null;
+function drawScene(){
+  const [c,W,H]=fit(scv);c.clearRect(0,0,W,H);
+  const s=Math.min(W,H-10)/N, ox=(W-s*N)/2, oy=Math.max(8,(H-s*N)/2); sceneGeom={s,ox,oy};
+  const img=c.createImageData(N,N);
+  for(let i=0;i<N;i++)for(let j=0;j<N;j++){const a=MAT.map((_,k)=>k===lab[i][j]?1:0);
+    RGBB.forEach((b,ch)=>{const v=A[b].reduce((t,x,k)=>t+x*a[k],0);img.data[(i*N+j)*4+ch]=Math.min(255,Math.pow(v/0.32,0.8)*255);});img.data[(i*N+j)*4+3]=255;}
+  const off=document.createElement('canvas');off.width=N;off.height=N;off.getContext('2d').putImageData(img,0,0);
+  c.imageSmoothingEnabled=false;c.drawImage(off,ox,oy,s*N,s*N);
+  c.strokeStyle='#e8801a';c.lineWidth=3;c.strokeRect(ox+S.pj*s,oy+S.pi*s,BS*s,BS*s);
+}
+function drawSpec(y,a){
+  const [c,W,H]=fit(spv);c.clearRect(0,0,W,H);
+  const L=52,R=12,T=14,B=46,pw=W-L-R,ph=H-T-B,ymax=0.6;
+  const X=w=>L+(w-400)/2100*pw, Y=v=>T+ph*(1-v/ymax);
+  c.strokeStyle='#efefea';c.lineWidth=1;c.fillStyle='#6b6f78';c.font='13px "Segoe UI",Roboto,Arial';
+  for(let v=0;v<=ymax+1e-9;v+=0.1){c.beginPath();c.moveTo(L,Y(v));c.lineTo(L+pw,Y(v));c.stroke();c.fillText(v.toFixed(1),L-30,Y(v)+4);}
+  for(let w=500;w<=2500;w+=500){const t=String(w),tw=c.measureText(t).width;c.fillText(t,Math.min(X(w)-tw/2,L+pw-tw),T+ph+18);}
+  c.fillText('wavelength (nm)',L+pw/2-50,T+ph+38);
+  c.save();c.translate(14,T+ph/2+30);c.rotate(-Math.PI/2);c.fillText('reflectance',0,0);c.restore();
+  const line=(vals,col,lw,dash)=>{c.strokeStyle=col;c.lineWidth=lw;c.setLineDash(dash||[]);c.beginPath();vals.forEach((v,b)=>{const x=X(WL[b]),yy=Y(v);b?c.lineTo(x,yy):c.moveTo(x,yy);});c.stroke();c.setLineDash([]);};
+  MAT.forEach((m,k)=>line(A.map(r=>r[k]),m.col,1.4,[4,4]));
+  line(y,'#e8801a',3);
+  line(A.map(r=>r.reduce((s,v,k)=>s+v*a[k],0)),'#1d1f24',2,[7,4]);
+  // legend (one line)
+  c.font='14px "Segoe UI",Roboto,Arial';let lx=L+10;const ly=T+16;
+  c.font='13px "Segoe UI",Roboto,Arial';const items=[['pixel y','#e8801a',[],3],['Aa','#1d1f24',[7,4],2]].concat(MAT.map(m=>[m.name,m.col,[4,4],2]));
+  items.forEach(([t,col,d,lw])=>{c.strokeStyle=col;c.lineWidth=lw;c.setLineDash(d);c.beginPath();c.moveTo(lx,ly-5);c.lineTo(lx+18,ly-5);c.stroke();c.setLineDash([]);c.fillStyle='#1d1f24';c.fillText(t,lx+22,ly);lx+=c.measureText(t).width+34;});
+}
+function drawBars(a,at){
+  const [c,W,H]=fit(bcv);c.clearRect(0,0,W,H);
+  const L=34,B=22,T=8,ph=H-T-B,lo=-0.4,hi=1.2,Y=v=>T+ph*(hi-v)/(hi-lo),bw=(W-L-10)/K;
+  c.fillStyle='#6b6f78';c.font='12px "Segoe UI",Roboto,Arial';
+  (H<130?[-0.4,0,1.2]:[-0.4,0,0.4,0.8,1.2]).forEach(v=>{c.strokeStyle=v===0?'#9a9a94':'#efefea';c.lineWidth=1;c.beginPath();c.moveTo(L,Y(v));c.lineTo(W-6,Y(v));c.stroke();c.fillText(v.toFixed(1),2,Y(v)+4);});
+  MAT.forEach((m,k)=>{const x=L+k*bw+bw*0.18,w=bw*0.64;
+    c.fillStyle=m.col;const v=Math.max(lo,Math.min(hi,a[k]));c.fillRect(x,Math.min(Y(0),Y(v)),w,Math.abs(Y(v)-Y(0)));
+    c.strokeStyle='#1d1f24';c.lineWidth=1.5;c.setLineDash([4,3]);c.strokeRect(x-3,Math.min(Y(0),Y(at[k])),w+6,Math.abs(Y(at[k])-Y(0)));c.setLineDash([]);
+    c.fillStyle='#1d1f24';c.fillText(m.name,x+w/2-c.measureText(m.name).width/2,H-6);});
+}
+function f3(v){return (Math.abs(v)<5e-4?0:v).toFixed(3);}
+function draw(){
+  const y=pixel(),r=unmix(y),a=S.mode==='ls'?r.aLS:r.a1,at=trueAb(S.pi,S.pj);
+  drawScene();drawSpec(y,a);drawBars(a,at);
+  const res=Math.sqrt(y.reduce((s,v,b)=>s+(v-A[b].reduce((t,x,k)=>t+x*a[k],0))**2,0));
+  const err=Math.sqrt(a.reduce((s,v,k)=>s+(v-at[k])**2,0));
+  const rows=[['sum of abundances Σa',f3(a.reduce((s,v)=>s+v,0))],['residual ‖y − Aa‖₂',f3(res)],['abundance error ‖a − a_true‖₂',f3(err)]];
+  document.getElementById('ro').innerHTML=rows.map(r=>`<tr><td>${r[0]}</td><td class="v">${r[1]}</td></tr>`).join('');
+}
+// ---------- interaction ----------
+scv.addEventListener('pointerdown',pick);scv.addEventListener('pointermove',e=>{if(e.buttons)pick(e);});
+function pick(e){if(!sceneGeom)return;const b=scv.getBoundingClientRect(),{s,ox,oy}=sceneGeom;
+  const j=Math.round((e.clientX-b.left-ox)/s-BS/2),i=Math.round((e.clientY-b.top-oy)/s-BS/2);
+  S.pi=Math.max(0,Math.min(N-BS,i));S.pj=Math.max(0,Math.min(N-BS,j));draw();}
+const bLS=document.getElementById('bLS'),bS1=document.getElementById('bS1');
+function setMode(m){S.mode=m;bLS.classList.toggle('on',m==='ls');bS1.classList.toggle('on',m==='s1');draw();}
+bLS.onclick=()=>setMode('ls');bS1.onclick=()=>setMode('s1');
+const nI=document.getElementById('noise'),iI=document.getElementById('illum');
+function sync(){S.noise=+nI.value;S.illum=+iI.value;document.getElementById('noiseO').value=S.noise.toFixed(3);document.getElementById('illumO').value=S.illum.toFixed(2);}
+nI.oninput=()=>{sync();draw();};iI.oninput=()=>{sync();draw();};
+sync();addEventListener('resize',draw);draw();requestAnimationFrame(draw);
+</script>
+</body>
+</html>
